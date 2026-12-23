@@ -34,6 +34,17 @@ pub struct Args {
     )]
     pub paths: Vec<(String, VirtPath)>,
 
+    /// Add strings to the top level args object, which is accessible as file
+    /// arguments to the main pbb file.
+    #[arg(
+        short = 'A',
+        long = "arg",
+        value_name = "NAME=STRING",
+        value_parser = parse_string_mapping,
+        action = ArgAction::Append
+    )]
+    pub strings: Vec<(String, String)>,
+
     /// Print evaluated output instead of generating build.ninja file
     #[arg(short = 'E', long)]
     pub eval: bool,
@@ -56,4 +67,12 @@ fn parse_virt_path_mapping(s: &str) -> std::result::Result<(String, VirtPath), S
         name.to_owned(),
         VirtPath::from_dir(&PathBuf::from(path), name),
     ))
+}
+
+fn parse_string_mapping(s: &str) -> std::result::Result<(String, String), String> {
+    let (name, value) = s
+        .split_once('=')
+        .ok_or("Expected form `NAME=STRING`".to_string())?;
+
+    Ok((name.to_owned(), value.to_owned()))
 }

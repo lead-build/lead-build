@@ -14,13 +14,25 @@ use std::{
     process::exit,
 };
 
-fn gen_args_object(args: Vec<(String, VirtPath)>) -> Expr<Value, VirtPath> {
-    let mut args_map = ExprSet::new();
-    for (name, path) in args {
-        args_map.insert(
-            StrKey::from(&name),
-            ExprType::Value(Value::path(path)).builtin(),
+/// Builds the args object of the main file from the `-P` and `-A` arguments.
+/// A name given more than once keeps the last value; `-A` values are inserted
+/// after `-P` values, so `-A` wins over `-P` for the same name.
+fn gen_args_object(
+    paths: Vec<(String, VirtPath)>,
+    strings: Vec<(String, String)>,
+) -> Expr<Value, VirtPath> {
+    let values = paths
+        .into_iter()
+        .map(|(name, path)| (name, Value::path(path)))
+        .chain(
+            strings
+                .into_iter()
+                .map(|(name, string)| (name, Value::String(string))),
         );
+
+    let mut args_map = ExprSet::new();
+    for (name, value) in values {
+        args_map.insert(StrKey::from(&name), ExprType::Value(value).builtin());
     }
     ExprType::Object(args_map).builtin()
 }
@@ -48,7 +60,7 @@ fn run(args: Args) -> std::result::Result<(), ErrorList<VirtPath>> {
     let input = args.input.unwrap_or_else(|| PathBuf::from("main.pbb"));
     let output = args.output.unwrap_or_else(|| PathBuf::from("build.ninja"));
     let main_file = VirtPath::from_file(&input, "root");
-    let args_obj = gen_args_object(args.paths);
+    let args_obj = gen_args_object(args.paths, args.strings);
     let expr: Expr<Value, VirtPath> = ctx.include(main_file, Some(args_obj))?;
 
     if args.eval {
