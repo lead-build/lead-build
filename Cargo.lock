@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "lead-build"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "annotate-snippets",
  "clap",
