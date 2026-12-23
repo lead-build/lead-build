@@ -1,0 +1,101 @@
+name: Release
+
+# A pushed tag `v<version>` publishes that version: the crate on crates.io and
+# the packages as the GitHub release of the tag, with the message of the
+# annotated tag as release notes. The tag must be annotated and point to a
+# commit whose Cargo.toml has that version.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Checks the tag before anything is built, so that a wrong tag publishes
+  # nothing.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          tag=$GITHUB_REF_NAME
+          version=${tag#v}
+          # Semantic Versioning 2.0.0 (pattern from semver.org).
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\+([0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*))?$'
+          if [[ ! $version =~ $semver ]]; then
+            echo "::error::[version error]: Invalid semantic version \`$version\` in tag \`$tag\`"
+            exit 1
+          fi
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [[ $version != "$cargo_version" ]]; then
+            echo "::error::[version error]: Invalid tag \`$tag\`: Cargo.toml version \`$cargo_version\`"
+            exit 1
+          fi
+          # actions/checkout fetches the tag without its tag object, which
+          # holds the message of an annotated tag.
+          git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+          if [[ $(git cat-file -t "$tag") != tag ]]; then
+            echo "::error::[version error]: Missing release notes, tag \`$tag\` not annotated"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  publish-crates:
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish
+        run: cargo publish --verbose
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # Runs after the crate is published, so that a failed publish leaves no
+  # GitHub release; a failed release is retried by rerunning this job.
+  release:
+    needs: [version, publish-crates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS
+
+      - name: Create release
+        run: |
+          tag=$GITHUB_REF_NAME
+          # actions/checkout fetches the tag without its tag object, which
+          # holds the message of an annotated tag.
+          git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+          git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$tag" > "$RUNNER_TEMP/notes.md"
+          # A pre-release version has `-` before any `+` build metadata.
+          prerelease=()
+          if [[ ${VERSION%%+*} == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$tag" --verify-tag --title "lead-build $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" dist/*
